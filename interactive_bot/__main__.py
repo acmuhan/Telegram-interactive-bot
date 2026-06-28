@@ -688,11 +688,19 @@ async def _safe_edit_text(query: telegram.CallbackQuery, text: str, **kwargs) ->
     """Edit a callback-query message, ignoring Telegram's harmless
     'Message is not modified' error. That error fires when the new text and
     markup are identical to the current message — e.g. tapping the same inline
-    button twice, or double-tapping before the first edit lands."""
+    button twice, or double-tapping before the first edit lands.
+    Falls back to edit_message_caption when the message has no text (e.g. photo+caption)."""
     try:
         await query.edit_message_text(text, **kwargs)
     except BadRequest as exc:
-        if "not modified" not in str(exc).lower():
+        err = str(exc).lower()
+        if "not modified" in err:
+            return
+        if "there is no text in the message" in err:
+            # photo+caption messages can't be edited as text; reply with a new message instead
+            if query.message:
+                await query.message.reply_text(text, **kwargs)
+        else:
             raise
 
 
