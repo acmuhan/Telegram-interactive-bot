@@ -71,16 +71,18 @@ export async function applyClose(ctx: AppContext, targetUserId: number): Promise
   if ((await ctx.repo.getThreadStatus(target.message_thread_id)) === "closed") {
     return "该会话已处于关闭状态。";
   }
-  // Match Python: persist closed first so the forum_topic_closed service
-  // message does not send a second end notice.
+  // Persist closed first so the forum_topic_closed service message does not
+  // send a second end notice. Roll back if Telegram rejects the close.
   await ctx.repo.setThreadStatus(target.message_thread_id, "closed");
   try {
     await ctx.telegram.closeForumTopic(ctx.config.adminGroupId, target.message_thread_id);
   } catch (error) {
+    await ctx.repo.setThreadStatus(target.message_thread_id, "opened");
     ctx.logger.warning("Failed to close topic", {
       threadId: target.message_thread_id,
       error: error instanceof Error ? error.message : String(error),
     });
+    return `关闭用户 <code>${targetUserId}</code> 的会话失败，请稍后重试。`;
   }
   try {
     await ctx.telegram.sendMessage(

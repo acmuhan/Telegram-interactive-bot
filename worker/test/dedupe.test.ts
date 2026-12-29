@@ -10,13 +10,14 @@ describe("update dedupe", () => {
 
   it("returns in_progress for a fresh processing claim", async () => {
     const repo = new Repo(env.DB, -100123);
-    expect(await repo.claimUpdate(9001)).toBe("claimed");
-    expect(await repo.claimUpdate(9001)).toBe("in_progress");
+    const first = await repo.claimUpdate(9001);
+    expect(first.result).toBe("claimed");
+    expect((await repo.claimUpdate(9001)).result).toBe("in_progress");
   });
 
   it("returns 503 when Telegram retries an update that is still processing", async () => {
     const repo = new Repo(env.DB, -100123);
-    expect(await repo.claimUpdate(9002)).toBe("claimed");
+    expect((await repo.claimUpdate(9002)).result).toBe("claimed");
 
     const response = await exports.default.fetch("https://example.com/telegram", {
       method: "POST",
@@ -33,19 +34,45 @@ describe("update dedupe", () => {
     const repo = new Repo(env.DB, -100123);
     const staleAt = new Date(Date.now() - 120_000).toISOString();
     await env.DB.prepare(
-      `INSERT INTO processed_update (update_id, processed_at, status) VALUES (?, ?, 'processing')`,
+      `INSERT INTO processed_update (update_id, processed_at, status, claim_token) VALUES (?, ?, 'processing', ?)`,
     )
-      .bind(9003, staleAt)
+      .bind(9003, staleAt, "old-token")
       .run();
 
-    expect(await repo.claimUpdate(9003)).toBe("claimed");
-    expect(await repo.claimUpdate(9003)).toBe("in_progress");
+    expect((await repo.claimUpdate(9003)).result).toBe("claimed");
+    expect((await repo.claimUpdate(9003)).result).toBe("in_progress");
   });
 
   it("treats a completed update as a duplicate", async () => {
     const repo = new Repo(env.DB, -100123);
-    expect(await repo.claimUpdate(9004)).toBe("claimed");
-    await repo.completeUpdate(9004);
-    expect(await repo.claimUpdate(9004)).toBe("duplicate");
+    const claim = await repo.claimUpdate(9004);
+    expect(claim.result).toBe("claimed");
+    if (claim.result === "claimed") {
+      await repo.completeUpdate(9004, claim.token);
+    }
+    expect((await repo.claimUpdate(9004)).result).toBe("duplicate");
+  });
+
+  it("does not complete or release a claim with the wrong token", async () => {
+    const repo = new Repo(env.DB, -100123);
+    const claim = await repo.claimUpdate(9005);
+    expect(claim.result).toBe("claimed");
+    await repo.completeUpdate(9005, "wrong-token");
+    await repo.releaseUpdate(9005, "wrong-token");
+    const row = await env.DB.prepare(`SELECT status FROM processed_update WHERE update_id = 9005`).first<{
+      status: string;
+    }>();
+    expect(row?.status).toBe("processing");
+  });
+
+  it("reclaims when the conflicting row disappears before the follow-up read", async () => {
+    const repo = new Repo(env.DB, -100123);
+    await env.DB.prepare(
+      `INSERT INTO processed_update (update_id, processed_at, status, claim_token) VALUES (?, ?, 'processing', ?)`,
+    )
+      .bind(9006, new Date().toISOString(), "temp")
+      .run();
+    await env.DB.prepare(`DELETE FROM processed_update WHERE update_id = 9006`).run();
+    expect((await repo.claimUpdate(9006)).result).toBe("claimed");
   });
 });

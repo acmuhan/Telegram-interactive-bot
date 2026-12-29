@@ -91,6 +91,9 @@ export async function forwardUserToAdmin(
     const copied = await ctx.telegram.copyMessage(copyParams);
     await ctx.repo.saveMessageMap(user.id, message.message_id, copied.message_id);
   } catch (error) {
+    if (error instanceof TelegramError && error.isRetryable) {
+      throw error;
+    }
     if (error instanceof TelegramError && error.isBadRequest) {
       ctx.logger.warning("User to admin forwarding failed", { error: error.message });
       if (ctx.config.deleteTopicAsForeverBan) {
@@ -197,6 +200,9 @@ export async function forwardAdminToUser(
     const copied = await ctx.telegram.copyMessage(copyParams);
     await ctx.repo.saveMessageMap(userId, copied.message_id, message.message_id);
   } catch (error) {
+    if (error instanceof TelegramError && error.isRetryable) {
+      throw error;
+    }
     ctx.logger.error("Admin to user forwarding failed", {
       error: error instanceof Error ? error.message : String(error),
     });

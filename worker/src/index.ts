@@ -53,18 +53,18 @@ export default {
     }
 
     const claim = await app.repo.claimUpdate(update.update_id);
-    if (claim === "duplicate") {
+    if (claim.result === "duplicate") {
       return new Response("OK");
     }
-    if (claim === "in_progress") {
+    if (claim.result !== "claimed") {
       return new Response("Retry later", { status: 503 });
     }
 
     try {
       await handleUpdate(app, update);
-      await app.repo.completeUpdate(update.update_id);
+      await app.repo.completeUpdate(update.update_id, claim.token);
     } catch (error) {
-      await app.repo.releaseUpdate(update.update_id);
+      await app.repo.releaseUpdate(update.update_id, claim.token);
       app.logger.error("Exception while handling update", {
         updateId: update.update_id,
         error: error instanceof Error ? error.message : String(error),
@@ -76,31 +76,51 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    const app = buildContext(env);
-    try {
-      if (controller.cron === "* * * * *") {
-        await flushDueMediaGroups(app);
-        if (await app.repo.getPendingBroadcast()) {
-          await env.BROADCAST.getByName("broadcast").kick();
-        }
-        await continueClearJobs(app);
-        if ((await app.repo.getMaintenanceFlag("idle_close_continue")) === "1") {
-          await closeIdleTopics(app);
-        }
+    const app = buildContext(env, { maxRetryWaitSeconds: 2 });
+    if (controller.cron === "* * * * *") {
+      // One heavy job per minute so a single free-plan invocation stays under
+      // the 50-subrequest cap.
+      const slot = new Date(controller.scheduledTime).getUTCMinutes() % 4;
+      if (slot === 0) {
+        await runCronJob(app, controller.cron, "media-groups", () => flushDueMediaGroups(app));
+      } else if (slot === 1) {
+        await runCronJob(app, controller.cron, "broadcast", async () => {
+          if (await app.repo.getPendingBroadcast()) {
+            await env.BROADCAST.getByName("broadcast").kick();
+          }
+        });
+      } else if (slot === 2) {
+        await runCronJob(app, controller.cron, "clear", () => continueClearJobs(app));
+      } else if ((await app.repo.getMaintenanceFlag("idle_close_continue")) === "1") {
+        await runCronJob(app, controller.cron, "idle-close", () => closeIdleTopics(app));
       }
-      if (controller.cron === "0 * * * *") {
-        await closeIdleTopics(app);
+    }
+    if (controller.cron === "0 * * * *") {
+      await runCronJob(app, controller.cron, "idle-close", () => closeIdleTopics(app));
+      await runCronJob(app, controller.cron, "cleanup", async () => {
         const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
         await app.repo.cleanupProcessedUpdates(cutoff);
-      }
-    } catch (error) {
-      app.logger.error("Scheduled job failed", {
-        cron: controller.cron,
-        error: error instanceof Error ? error.message : String(error),
       });
     }
   },
 } satisfies ExportedHandler<Env>;
+
+async function runCronJob(
+  app: { logger: { error(message: string, extra?: Record<string, unknown>): void } },
+  cron: string,
+  job: string,
+  work: () => Promise<void>,
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    app.logger.error("Scheduled job failed", {
+      cron,
+      job,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 export async function registerBotCommands(env: Env): Promise<void> {
   const app = buildContext(env);

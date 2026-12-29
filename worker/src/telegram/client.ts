@@ -27,6 +27,10 @@ export class TelegramError extends Error {
   get isForbidden(): boolean {
     return this.errorCode === 403;
   }
+
+  get isRetryable(): boolean {
+    return this.errorCode === 429 || (this.errorCode !== undefined && this.errorCode >= 500);
+  }
 }
 
 export interface SendMessageOptions {

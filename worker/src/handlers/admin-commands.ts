@@ -382,8 +382,9 @@ async function handleClear(ctx: AppContext, message: TelegramMessage): Promise<v
   if (!ctx.config.deleteUserMessagesOnClear || !targetUser) {
     return;
   }
-  await ctx.repo.enqueueClearJob(targetUser.user_id);
-  await processClearJob(ctx, targetUser.user_id, 0);
+  const maxMessageId = await ctx.repo.maxUserMessageId(targetUser.user_id);
+  await ctx.repo.enqueueClearJob(targetUser.user_id, maxMessageId);
+  await processClearJob(ctx, targetUser.user_id, 0, maxMessageId);
 }
 
 async function handleBroadcast(ctx: AppContext, message: TelegramMessage): Promise<void> {

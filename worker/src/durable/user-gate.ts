@@ -27,7 +27,7 @@ export class UserGate extends DurableObject<Env> {
     const config = loadConfig(this.env);
     const logger = createLogger(config.logLevel);
     const repo = new Repo(this.env.DB, config.adminGroupId);
-    const telegram = new TelegramClient(config.botToken, logger);
+    const telegram = new TelegramClient(config.botToken, logger, 2);
 
     const existing = await repo.getUserById(user.id);
     if (existing?.message_thread_id) {
