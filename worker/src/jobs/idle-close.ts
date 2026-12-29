@@ -1,12 +1,16 @@
 import type { AppContext } from "../app";
 import { TelegramError } from "../telegram/client";
 
+/** Two Telegram calls per topic; stay under the free-plan subrequest cap. */
+export const IDLE_CLOSE_BATCH_SIZE = 15;
+
 export async function closeIdleTopics(ctx: AppContext): Promise<void> {
   if (ctx.config.idleCloseHours <= 0) {
+    await ctx.repo.setMaintenanceFlag("idle_close_continue", "0");
     return;
   }
   const idleBefore = new Date(Date.now() - ctx.config.idleCloseHours * 3600 * 1000).toISOString();
-  const idleTopics = await ctx.repo.getIdleOpenTopics(idleBefore);
+  const idleTopics = await ctx.repo.getIdleOpenTopics(idleBefore, IDLE_CLOSE_BATCH_SIZE);
   let closed = 0;
   for (const item of idleTopics) {
     try {
@@ -35,6 +39,8 @@ export async function closeIdleTopics(ctx: AppContext): Promise<void> {
   if (closed > 0) {
     ctx.logger.info("Auto-closed idle topics", { count: closed });
   }
+  const remaining = await ctx.repo.getIdleOpenTopics(idleBefore, 1);
+  await ctx.repo.setMaintenanceFlag("idle_close_continue", remaining.length > 0 ? "1" : "0");
 }
 
 export async function flushDueMediaGroups(ctx: AppContext): Promise<void> {

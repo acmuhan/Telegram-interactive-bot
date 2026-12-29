@@ -64,7 +64,7 @@ export class MediaGroupRelay extends DurableObject<Env> {
   }
 }
 
-export function buildContext(env: Env): AppContext {
+export function buildContext(env: Env, options: { maxRetryWaitSeconds?: number } = {}): AppContext {
   const config = loadConfig(env);
   const logger = createLogger(config.logLevel);
   return {
@@ -72,6 +72,6 @@ export function buildContext(env: Env): AppContext {
     config,
     logger,
     repo: new Repo(env.DB, config.adminGroupId),
-    telegram: new TelegramClient(config.botToken, logger),
+    telegram: new TelegramClient(config.botToken, logger, options.maxRetryWaitSeconds),
   };
 }

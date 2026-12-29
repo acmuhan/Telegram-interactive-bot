@@ -40,6 +40,7 @@ export class TelegramClient {
   constructor(
     private readonly token: string,
     private readonly logger: Logger,
+    private readonly maxRetryWaitSeconds?: number,
   ) {}
 
   async call<T>(method: string, payload: Record<string, unknown> = {}): Promise<T> {
@@ -57,6 +58,13 @@ export class TelegramClient {
       }
       const retryAfter = body.parameters?.retry_after;
       if (body.error_code === 429 && retryAfter && attempt < 2) {
+        if (this.maxRetryWaitSeconds !== undefined && retryAfter > this.maxRetryWaitSeconds) {
+          throw new TelegramError(
+            body.description ?? `Telegram ${method} rate limited`,
+            body.error_code,
+            retryAfter,
+          );
+        }
         attempt += 1;
         this.logger.warning("Telegram rate limited", { method, retryAfter });
         await sleep(retryAfter * 1000);

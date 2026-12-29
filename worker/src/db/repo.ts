@@ -181,12 +181,62 @@ export class Repo {
     return row?.n ?? 0;
   }
 
-  async getUserMessageIds(userId: number): Promise<number[]> {
-    const result = await this.db
-      .prepare(`SELECT user_chat_message_id FROM message_map WHERE user_id = ?`)
-      .bind(userId)
-      .all<{ user_chat_message_id: number }>();
+  async getUserMessageIds(userId: number, offset = 0, limit?: number): Promise<number[]> {
+    const result =
+      limit === undefined
+        ? await this.db
+            .prepare(`SELECT user_chat_message_id FROM message_map WHERE user_id = ? ORDER BY id ASC`)
+            .bind(userId)
+            .all<{ user_chat_message_id: number }>()
+        : await this.db
+            .prepare(
+              `SELECT user_chat_message_id FROM message_map
+               WHERE user_id = ? ORDER BY id ASC LIMIT ? OFFSET ?`,
+            )
+            .bind(userId, limit, offset)
+            .all<{ user_chat_message_id: number }>();
     return (result.results ?? []).map((row) => row.user_chat_message_id);
+  }
+
+  async enqueueClearJob(userId: number): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO clear_job (user_id, next_offset, status) VALUES (?, 0, 'pending')
+         ON CONFLICT(user_id) DO UPDATE SET status = 'pending'`,
+      )
+      .bind(userId)
+      .run();
+  }
+
+  async getPendingClearJob(): Promise<{ user_id: number; next_offset: number } | null> {
+    return this.db
+      .prepare(`SELECT user_id, next_offset FROM clear_job WHERE status = 'pending' ORDER BY user_id ASC LIMIT 1`)
+      .first<{ user_id: number; next_offset: number }>();
+  }
+
+  async updateClearJob(userId: number, nextOffset: number, status: string): Promise<void> {
+    await this.db
+      .prepare(`UPDATE clear_job SET next_offset = ?, status = ? WHERE user_id = ?`)
+      .bind(nextOffset, status, userId)
+      .run();
+  }
+
+  async setMaintenanceFlag(key: string, value: string): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO maintenance_state (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .bind(key, value)
+      .run();
+  }
+
+  async getMaintenanceFlag(key: string): Promise<string | null> {
+    const row = await this.db
+      .prepare(`SELECT value FROM maintenance_state WHERE key = ?`)
+      .bind(key)
+      .first<{ value: string }>();
+    return row?.value ?? null;
   }
 
   async countAllUsers(): Promise<number> {
@@ -292,20 +342,30 @@ export class Repo {
     return this.getUserById(userId);
   }
 
-  async getIdleOpenTopics(idleBeforeIso: string): Promise<Array<{ user_id: number; message_thread_id: number }>> {
-    const result = await this.db
-      .prepare(
-        `SELECT u.user_id, u.message_thread_id
+  async getIdleOpenTopics(
+    idleBeforeIso: string,
+    limit?: number,
+  ): Promise<Array<{ user_id: number; message_thread_id: number }>> {
+    const sql = `SELECT u.user_id, u.message_thread_id
          FROM "user" u
          JOIN formn_status f
            ON f.message_thread_id = u.message_thread_id AND f.chat_id = ?
          WHERE u.message_thread_id != 0
            AND f.status = 'opened'
            AND u.last_message_at IS NOT NULL
-           AND datetime(u.last_message_at) < datetime(?)`,
-      )
-      .bind(this.adminGroupId, idleBeforeIso)
-      .all<{ user_id: number; message_thread_id: number }>();
+           AND datetime(u.last_message_at) < datetime(?)
+         ${limit === undefined ? "" : "LIMIT ?"}`;
+    const statement = this.db.prepare(sql);
+    const result =
+      limit === undefined
+        ? await statement.bind(this.adminGroupId, idleBeforeIso).all<{
+            user_id: number;
+            message_thread_id: number;
+          }>()
+        : await statement.bind(this.adminGroupId, idleBeforeIso, limit).all<{
+            user_id: number;
+            message_thread_id: number;
+          }>();
     return result.results ?? [];
   }
 
@@ -359,7 +419,7 @@ export class Repo {
       .run();
   }
 
-  async claimUpdate(updateId: number): Promise<"claimed" | "duplicate"> {
+  async claimUpdate(updateId: number): Promise<"claimed" | "duplicate" | "in_progress"> {
     const inserted = await this.db
       .prepare(
         `INSERT OR IGNORE INTO processed_update (update_id, processed_at, status)
@@ -378,14 +438,27 @@ export class Repo {
       return "duplicate";
     }
     const ageMs = Date.now() - Date.parse(existing.processed_at);
-    if (Number.isFinite(ageMs) && ageMs < 60_000) {
-      return "duplicate";
+    if (!Number.isFinite(ageMs) || ageMs < 60_000) {
+      // The original isolate may have been killed before releaseUpdate ran.
+      // 503 makes Telegram retry instead of treating the update as delivered.
+      return "in_progress";
     }
-    await this.db
-      .prepare(`UPDATE processed_update SET processed_at = ?, status = 'processing' WHERE update_id = ?`)
-      .bind(nowIso(), updateId)
+    const takeover = await this.db
+      .prepare(
+        `UPDATE processed_update
+         SET processed_at = ?
+         WHERE update_id = ? AND status = 'processing' AND processed_at = ?`,
+      )
+      .bind(nowIso(), updateId, existing.processed_at)
       .run();
-    return "claimed";
+    return (takeover.meta.changes ?? 0) === 1 ? "claimed" : "in_progress";
+  }
+
+  async cleanupProcessedUpdates(olderThanIso: string): Promise<void> {
+    await this.db
+      .prepare(`DELETE FROM processed_update WHERE status = 'done' AND processed_at < ?`)
+      .bind(olderThanIso)
+      .run();
   }
 
   async completeUpdate(updateId: number): Promise<void> {
@@ -447,22 +520,15 @@ export class Repo {
   }
 
   async upsertPendingMediaGroup(row: PendingMediaGroupRow): Promise<boolean> {
-    const existing = await this.db
-      .prepare(`SELECT name FROM pending_media_group WHERE name = ?`)
-      .bind(row.name)
-      .first<{ name: string }>();
-    if (existing) {
-      return false;
-    }
-    await this.db
+    const result = await this.db
       .prepare(
-        `INSERT INTO pending_media_group
+        `INSERT OR IGNORE INTO pending_media_group
            (name, from_chat_id, target_id, media_group_id, direction, due_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .bind(row.name, row.from_chat_id, row.target_id, row.media_group_id, row.direction, row.due_at)
       .run();
-    return true;
+    return (result.meta.changes ?? 0) > 0;
   }
 
   async deletePendingMediaGroup(name: string): Promise<void> {

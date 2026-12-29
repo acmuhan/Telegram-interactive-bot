@@ -1,6 +1,6 @@
 import type { AppContext } from "../app";
 import { isAdmin } from "../config";
-import { chunked, parsePositiveInt } from "../commands";
+import { parsePositiveInt } from "../commands";
 import { escapeHtml, mentionHtml } from "../html";
 import { adminPanelMarkup, banListMarkup, userOpsMarkup, userStartMarkup } from "../markup";
 import { TelegramError } from "../telegram/client";
@@ -14,6 +14,7 @@ import {
   buildStatusText,
   buildUserProfileText,
 } from "../texts";
+import { processClearJob } from "../jobs/clear";
 import { applyBan, applyClose, applyReopen, applyUnban } from "./sessions";
 
 async function replyHtml(
@@ -381,16 +382,8 @@ async function handleClear(ctx: AppContext, message: TelegramMessage): Promise<v
   if (!ctx.config.deleteUserMessagesOnClear || !targetUser) {
     return;
   }
-  const messageIds = await ctx.repo.getUserMessageIds(targetUser.user_id);
-  for (const chunk of chunked(messageIds)) {
-    try {
-      await ctx.telegram.deleteMessages(targetUser.user_id, chunk);
-    } catch (error) {
-      ctx.logger.warning("Failed to delete a chunk of user messages", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+  await ctx.repo.enqueueClearJob(targetUser.user_id);
+  await processClearJob(ctx, targetUser.user_id, 0);
 }
 
 async function handleBroadcast(ctx: AppContext, message: TelegramMessage): Promise<void> {

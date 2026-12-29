@@ -4,8 +4,10 @@ import { BroadcastRunner } from "./durable/broadcast";
 import { MediaGroupRelay, buildContext } from "./durable/media-group";
 import { UserGate } from "./durable/user-gate";
 import { handleUpdate } from "./handlers/router";
+import { continueClearJobs } from "./jobs/clear";
 import { closeIdleTopics, flushDueMediaGroups } from "./jobs/idle-close";
 import { createLogger } from "./log";
+import { TelegramError } from "./telegram/client";
 import type { TelegramUpdate } from "./telegram/types";
 import { ADMIN_COMMANDS, PRIVATE_COMMANDS } from "./texts";
 
@@ -39,7 +41,7 @@ export default {
       return new Response("Unauthorized", { status: 401 });
     }
 
-    const app = buildContext(env);
+    const app = buildContext(env, { maxRetryWaitSeconds: 2 });
     let update: TelegramUpdate;
     try {
       update = (await request.json()) as TelegramUpdate;
@@ -54,6 +56,9 @@ export default {
     if (claim === "duplicate") {
       return new Response("OK");
     }
+    if (claim === "in_progress") {
+      return new Response("Retry later", { status: 503 });
+    }
 
     try {
       await handleUpdate(app, update);
@@ -64,7 +69,8 @@ export default {
         updateId: update.update_id,
         error: error instanceof Error ? error.message : String(error),
       });
-      return new Response("Error", { status: 500 });
+      const status = error instanceof TelegramError && error.errorCode === 429 ? 503 : 500;
+      return new Response("Error", { status });
     }
     return new Response("OK");
   },
@@ -77,9 +83,15 @@ export default {
         if (await app.repo.getPendingBroadcast()) {
           await env.BROADCAST.getByName("broadcast").kick();
         }
+        await continueClearJobs(app);
+        if ((await app.repo.getMaintenanceFlag("idle_close_continue")) === "1") {
+          await closeIdleTopics(app);
+        }
       }
       if (controller.cron === "0 * * * *") {
         await closeIdleTopics(app);
+        const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+        await app.repo.cleanupProcessedUpdates(cutoff);
       }
     } catch (error) {
       app.logger.error("Scheduled job failed", {

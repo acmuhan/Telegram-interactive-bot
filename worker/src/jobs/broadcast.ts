@@ -3,7 +3,7 @@ import { isBanned } from "../db/types";
 import { TelegramError } from "../telegram/client";
 
 /** Stay well under the free-plan 50 external subrequest cap. */
-export const BROADCAST_BATCH_SIZE = 20;
+export const BROADCAST_BATCH_SIZE = 15;
 
 export async function processBroadcastBatch(ctx: AppContext): Promise<boolean> {
   const job = await ctx.repo.getPendingBroadcast();
