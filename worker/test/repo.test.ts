@@ -41,4 +41,14 @@ describe("repo", () => {
     await repo.setUserBan(1001, false, 1, null);
     expect((await repo.getUserById(1001))?.is_banned).toBe(0);
   });
+
+  it("restores last_message_time only when this request still owns the value", async () => {
+    const repo = new Repo(env.DB, -100123);
+    await repo.touchLastMessageTime(1002, 10);
+    await repo.touchLastMessageTime(1002, 20);
+    await repo.restoreLastMessageTime(1002, 10, 5);
+    expect((await repo.getRuntime(1002)).last_message_time).toBe(20);
+    await repo.restoreLastMessageTime(1002, 20, 5);
+    expect((await repo.getRuntime(1002)).last_message_time).toBe(5);
+  });
 });

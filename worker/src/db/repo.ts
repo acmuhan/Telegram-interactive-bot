@@ -218,9 +218,12 @@ export class Repo {
            status = 'pending',
            next_offset = 0,
            max_message_id = excluded.max_message_id,
-           lease_until = 0`,
+           lease_until = CASE
+             WHEN clear_job.lease_until > ? THEN clear_job.lease_until
+             ELSE 0
+           END`,
       )
-      .bind(userId, maxMessageId)
+      .bind(userId, maxMessageId, Date.now())
       .run();
   }
 
@@ -467,11 +470,14 @@ export class Repo {
 
   async claimUpdate(
     updateId: number,
-  ): Promise<{ result: "claimed"; token: string } | { result: "duplicate" | "in_progress" }> {
+  ): Promise<
+    | { result: "claimed"; token: string; retryOfFailed: boolean }
+    | { result: "duplicate" | "in_progress" }
+  > {
     const token = crypto.randomUUID();
     const inserted = await this.insertClaim(updateId, token);
     if (inserted) {
-      return { result: "claimed", token };
+      return { result: "claimed", token, retryOfFailed: false };
     }
     const existing = await this.db
       .prepare(`SELECT status, processed_at, claim_token FROM processed_update WHERE update_id = ?`)
@@ -480,10 +486,23 @@ export class Repo {
     if (!existing) {
       // The conflicting row was released between INSERT and SELECT.
       const retried = await this.insertClaim(updateId, token);
-      return retried ? { result: "claimed", token } : { result: "in_progress" };
+      return retried ? { result: "claimed", token, retryOfFailed: false } : { result: "in_progress" };
     }
     if (existing.status === "done") {
       return { result: "duplicate" };
+    }
+    if (existing.status === "failed") {
+      const takeover = await this.db
+        .prepare(
+          `UPDATE processed_update
+           SET status = 'processing', processed_at = ?, claim_token = ?
+           WHERE update_id = ? AND status = 'failed'`,
+        )
+        .bind(nowIso(), token, updateId)
+        .run();
+      return (takeover.meta.changes ?? 0) === 1
+        ? { result: "claimed", token, retryOfFailed: true }
+        : { result: "in_progress" };
     }
     const ageMs = Date.now() - Date.parse(existing.processed_at);
     if (!Number.isFinite(ageMs) || ageMs < 60_000) {
@@ -497,7 +516,9 @@ export class Repo {
       )
       .bind(nowIso(), token, updateId, existing.processed_at)
       .run();
-    return (takeover.meta.changes ?? 0) === 1 ? { result: "claimed", token } : { result: "in_progress" };
+    return (takeover.meta.changes ?? 0) === 1
+      ? { result: "claimed", token, retryOfFailed: true }
+      : { result: "in_progress" };
   }
 
   private async insertClaim(updateId: number, token: string): Promise<boolean> {
@@ -515,7 +536,7 @@ export class Repo {
     await this.db
       .prepare(
         `DELETE FROM processed_update
-         WHERE processed_at < ? AND status IN ('done', 'processing')`,
+         WHERE processed_at < ? AND status IN ('done', 'processing', 'failed')`,
       )
       .bind(olderThanIso)
       .run();
@@ -532,12 +553,17 @@ export class Repo {
   }
 
   async releaseUpdate(updateId: number, token: string): Promise<void> {
+    await this.failUpdate(updateId, token);
+  }
+
+  async failUpdate(updateId: number, token: string): Promise<void> {
     await this.db
       .prepare(
-        `DELETE FROM processed_update
+        `UPDATE processed_update
+         SET status = 'failed', processed_at = ?, claim_token = NULL
          WHERE update_id = ? AND status = 'processing' AND claim_token = ?`,
       )
-      .bind(updateId, token)
+      .bind(nowIso(), updateId, token)
       .run();
   }
 
@@ -546,6 +572,20 @@ export class Repo {
     await this.db
       .prepare(`UPDATE user_runtime SET last_message_time = ? WHERE user_id = ?`)
       .bind(timestamp, userId)
+      .run();
+  }
+
+  async restoreLastMessageTime(
+    userId: number,
+    writtenTimestamp: number,
+    previousTimestamp: number | null,
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE user_runtime SET last_message_time = ?
+         WHERE user_id = ? AND last_message_time = ?`,
+      )
+      .bind(previousTimestamp, userId, writtenTimestamp)
       .run();
   }
 

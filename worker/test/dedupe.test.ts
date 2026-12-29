@@ -65,6 +65,30 @@ describe("update dedupe", () => {
     expect(row?.status).toBe("processing");
   });
 
+  it("reclaims a failed update immediately and marks the retry", async () => {
+    const repo = new Repo(env.DB, -100123);
+    const claim = await repo.claimUpdate(9007);
+    expect(claim.result).toBe("claimed");
+    if (claim.result === "claimed") {
+      await repo.failUpdate(9007, claim.token);
+    }
+    const retry = await repo.claimUpdate(9007);
+    expect(retry).toMatchObject({ result: "claimed", retryOfFailed: true });
+  });
+
+  it("cleans up stale failed update rows", async () => {
+    const repo = new Repo(env.DB, -100123);
+    const staleAt = new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString();
+    await env.DB.prepare(
+      `INSERT INTO processed_update (update_id, processed_at, status, claim_token) VALUES (?, ?, 'failed', NULL)`,
+    )
+      .bind(9008, staleAt)
+      .run();
+    await repo.cleanupProcessedUpdates(new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString());
+    const row = await env.DB.prepare(`SELECT status FROM processed_update WHERE update_id = 9008`).first();
+    expect(row).toBeNull();
+  });
+
   it("reclaims when the conflicting row disappears before the follow-up read", async () => {
     const repo = new Repo(env.DB, -100123);
     await env.DB.prepare(

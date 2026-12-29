@@ -11,6 +11,7 @@ export async function forwardUserToAdmin(
   ctx: AppContext,
   message: TelegramMessage,
   user: TelegramUser,
+  options: { retryOfFailed?: boolean } = {},
 ): Promise<void> {
   const runtime = await ctx.repo.getRuntime(user.id);
   const now = Date.now() / 1000;
@@ -19,6 +20,7 @@ export async function forwardUserToAdmin(
       (await ctx.repo.countUndeliveredMediaGroup(message.chat.id, String(message.media_group_id))) > 0,
   );
   if (
+    !options.retryOfFailed &&
     !continuingAlbum &&
     ctx.config.messageInterval &&
     (runtime.last_message_time ?? 0) > now - ctx.config.messageInterval
@@ -50,7 +52,7 @@ export async function forwardUserToAdmin(
   try {
     await forwardVerifiedUserMessage(ctx, message, user);
   } catch (error) {
-    await ctx.repo.touchLastMessageTime(user.id, previousMessageTime);
+    await ctx.repo.restoreLastMessageTime(user.id, now, previousMessageTime);
     throw error;
   }
 }

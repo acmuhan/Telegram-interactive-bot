@@ -61,10 +61,12 @@ export default {
     }
 
     try {
-      await handleUpdate(app, update);
+      await handleUpdate(app, update, {
+        retryOfFailed: claim.result === "claimed" && claim.retryOfFailed,
+      });
       await app.repo.completeUpdate(update.update_id, claim.token);
     } catch (error) {
-      await app.repo.releaseUpdate(update.update_id, claim.token);
+      await app.repo.failUpdate(update.update_id, claim.token);
       app.logger.error("Exception while handling update", {
         updateId: update.update_id,
         error: error instanceof Error ? error.message : String(error),

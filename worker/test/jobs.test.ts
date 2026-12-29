@@ -139,13 +139,22 @@ describe("background jobs", () => {
     const repo = new Repo(env.DB, ADMIN_GROUP_ID);
     await repo.enqueueClearJob(7101, 20);
     await repo.updateClearJob(7101, 8, "pending");
+    expect(await repo.claimClearJob(7101, 55_000)).toBe(true);
+    const leased = await env.DB.prepare(`SELECT lease_until FROM clear_job WHERE user_id = ?`)
+      .bind(7101)
+      .first<{ lease_until: number }>();
     await repo.enqueueClearJob(7101, 30);
     const reset = await env.DB.prepare(
       `SELECT next_offset, max_message_id, lease_until, status FROM clear_job WHERE user_id = ?`,
     )
       .bind(7101)
       .first<{ next_offset: number; max_message_id: number; lease_until: number; status: string }>();
-    expect(reset).toEqual({ next_offset: 0, max_message_id: 30, lease_until: 0, status: "pending" });
+    expect(reset?.next_offset).toBe(0);
+    expect(reset?.max_message_id).toBe(30);
+    expect(reset?.status).toBe("pending");
+    expect(reset?.lease_until).toBe(leased?.lease_until);
+    expect((reset?.lease_until ?? 0) > Date.now()).toBe(true);
+    await repo.releaseClearLease(7101);
 
     const ctx = jobContext({
       deleteMessages: async () => true,

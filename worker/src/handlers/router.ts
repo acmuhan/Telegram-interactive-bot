@@ -5,7 +5,11 @@ import { handleAdminCommand, handleStart } from "./admin-commands";
 import { handleCallback } from "./callbacks";
 import { forwardAdminToUser, forwardUserToAdmin } from "./forward";
 
-export async function handleUpdate(ctx: AppContext, update: TelegramUpdate): Promise<void> {
+export async function handleUpdate(
+  ctx: AppContext,
+  update: TelegramUpdate,
+  options: { retryOfFailed?: boolean } = {},
+): Promise<void> {
   if (update.callback_query) {
     await handleCallback(ctx, update.callback_query);
     return;
@@ -31,7 +35,7 @@ export async function handleUpdate(ctx: AppContext, update: TelegramUpdate): Pro
     if (command) {
       return;
     }
-    await forwardUserToAdmin(ctx, message, message.from);
+    await forwardUserToAdmin(ctx, message, message.from, options);
     return;
   }
 
