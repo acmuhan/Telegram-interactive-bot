@@ -17,7 +17,7 @@ export class BroadcastRunner extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const ctx = buildContext(this.env);
+    const ctx = buildContext(this.env, { maxRetryWaitSeconds: 0 });
     try {
       const more = await processBroadcastBatch(ctx);
       if (more) {

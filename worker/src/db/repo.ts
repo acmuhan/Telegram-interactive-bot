@@ -216,7 +216,9 @@ export class Repo {
          VALUES (?, 0, 'pending', ?, 0)
          ON CONFLICT(user_id) DO UPDATE SET
            status = 'pending',
-           max_message_id = excluded.max_message_id`,
+           next_offset = 0,
+           max_message_id = excluded.max_message_id,
+           lease_until = 0`,
       )
       .bind(userId, maxMessageId)
       .run();
@@ -254,8 +256,11 @@ export class Repo {
 
   async updateClearJob(userId: number, nextOffset: number, status: string): Promise<void> {
     await this.db
-      .prepare(`UPDATE clear_job SET next_offset = ?, status = ? WHERE user_id = ?`)
-      .bind(nextOffset, status, userId)
+      .prepare(
+        `UPDATE clear_job SET next_offset = ?, status = ?, lease_until = CASE WHEN ? = 'done' THEN 0 ELSE lease_until END
+         WHERE user_id = ?`,
+      )
+      .bind(nextOffset, status, status, userId)
       .run();
   }
 
@@ -536,7 +541,7 @@ export class Repo {
       .run();
   }
 
-  async touchLastMessageTime(userId: number, timestamp: number): Promise<void> {
+  async touchLastMessageTime(userId: number, timestamp: number | null): Promise<void> {
     await this.getRuntime(userId);
     await this.db
       .prepare(`UPDATE user_runtime SET last_message_time = ? WHERE user_id = ?`)
@@ -598,9 +603,25 @@ export class Repo {
 
   async dueMediaGroups(nowMs: number, limit = 10): Promise<PendingMediaGroupRow[]> {
     const result = await this.db
-      .prepare(`SELECT * FROM pending_media_group WHERE due_at <= ? ORDER BY due_at ASC LIMIT ?`)
+      .prepare(
+        `SELECT * FROM pending_media_group
+         WHERE due_at <= ?
+         ORDER BY attempts ASC, due_at ASC
+         LIMIT ?`,
+      )
       .bind(nowMs, limit)
       .all<PendingMediaGroupRow>();
     return result.results ?? [];
+  }
+
+  async bumpMediaGroupAttempt(name: string, dueAt: number): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE pending_media_group
+         SET attempts = attempts + 1, due_at = ?
+         WHERE name = ?`,
+      )
+      .bind(dueAt, name)
+      .run();
   }
 }

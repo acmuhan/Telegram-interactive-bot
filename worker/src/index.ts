@@ -91,12 +91,18 @@ export default {
         });
       } else if (slot === 2) {
         await runCronJob(app, controller.cron, "clear", () => continueClearJobs(app));
-      } else if ((await app.repo.getMaintenanceFlag("idle_close_continue")) === "1") {
-        await runCronJob(app, controller.cron, "idle-close", () => closeIdleTopics(app));
+      } else {
+        await runCronJob(app, controller.cron, "idle-close", async () => {
+          if ((await app.repo.getMaintenanceFlag("idle_close_continue")) === "1") {
+            await closeIdleTopics(buildContext(env, { maxRetryWaitSeconds: 0 }));
+          }
+        });
       }
     }
     if (controller.cron === "0 * * * *") {
-      await runCronJob(app, controller.cron, "idle-close", () => closeIdleTopics(app));
+      await runCronJob(app, controller.cron, "idle-close", () =>
+        closeIdleTopics(buildContext(env, { maxRetryWaitSeconds: 0 })),
+      );
       await runCronJob(app, controller.cron, "cleanup", async () => {
         const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
         await app.repo.cleanupProcessedUpdates(cutoff);

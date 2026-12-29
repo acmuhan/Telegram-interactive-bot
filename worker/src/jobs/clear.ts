@@ -2,7 +2,7 @@ import type { AppContext } from "../app";
 import { chunked } from "../commands";
 
 /** Keep /clear deletes under the free-plan external subrequest cap. */
-export const CLEAR_DELETE_CHUNKS_PER_RUN = 8;
+export const CLEAR_DELETE_CHUNKS_PER_RUN = 5;
 const CLEAR_LEASE_MS = 55_000;
 
 export async function continueClearJobs(ctx: AppContext): Promise<void> {

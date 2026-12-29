@@ -62,7 +62,10 @@ export class TelegramClient {
       }
       const retryAfter = body.parameters?.retry_after;
       if (body.error_code === 429 && retryAfter && attempt < 2) {
-        if (this.maxRetryWaitSeconds !== undefined && retryAfter > this.maxRetryWaitSeconds) {
+        if (
+          this.maxRetryWaitSeconds !== undefined &&
+          (this.maxRetryWaitSeconds <= 0 || retryAfter > this.maxRetryWaitSeconds)
+        ) {
           throw new TelegramError(
             body.description ?? `Telegram ${method} rate limited`,
             body.error_code,

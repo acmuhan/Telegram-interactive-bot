@@ -43,9 +43,23 @@ export async function forwardUserToAdmin(
     return;
   }
 
+  const previousMessageTime = runtime.last_message_time;
   await ctx.repo.touchLastMessageTime(user.id, now);
   await ctx.repo.touchUserActivity(user.id);
 
+  try {
+    await forwardVerifiedUserMessage(ctx, message, user);
+  } catch (error) {
+    await ctx.repo.touchLastMessageTime(user.id, previousMessageTime);
+    throw error;
+  }
+}
+
+async function forwardVerifiedUserMessage(
+  ctx: AppContext,
+  message: TelegramMessage,
+  user: TelegramUser,
+): Promise<void> {
   const gate = ctx.env.USER_GATE.getByName(String(user.id));
   const threadId = await gate.ensureTopic(user);
   if ((await ctx.repo.getThreadStatus(threadId)) === "closed") {

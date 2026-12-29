@@ -62,6 +62,7 @@ export interface PendingMediaGroupRow {
   media_group_id: string;
   direction: string;
   due_at: number;
+  attempts?: number;
 }
 
 export function isBanned(user: UserRow): boolean {
