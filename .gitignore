@@ -175,3 +175,10 @@ cython_debug/
 
 # Codegraph local index (machine-specific, regenerated on demand)
 .codegraph/
+
+# Cloudflare Workers port
+worker/node_modules/
+worker/.dev.vars
+worker/.wrangler/
+worker/dist/
+worker/coverage/

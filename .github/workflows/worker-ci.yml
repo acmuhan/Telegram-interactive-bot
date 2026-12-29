@@ -1,0 +1,51 @@
+name: Worker CI
+
+on:
+  push:
+    branches:
+      - master
+      - cloudflare-workers
+    paths:
+      - "worker/**"
+      - ".github/workflows/worker-ci.yml"
+  pull_request:
+    paths:
+      - "worker/**"
+      - ".github/workflows/worker-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Typecheck, lint, and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+        env:
+          BOT_TOKEN: "123456789:test-token-value-not-real"
+          WEBHOOK_SECRET: "test-webhook-secret"

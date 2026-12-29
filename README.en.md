@@ -19,6 +19,9 @@ An open-source bidirectional bot for Telegram. It helps to avoid spam messages a
 
 [中文文档](https://github.com/MiHaKun/Telegram-interactive-bot/blob/master/README.md) | [Sample Bot](https://t.me/CustomerConnectBot) | [Sample Backend](https://t.me/MiHaCMSGroup)
 
+The Cloudflare Workers port lives in [`worker/README.md`](./worker/README.md). The Python implementation remains at the repository root.
+
+
 (Note: After interacting with the sample bot, check the background to understand the principle.)
 
 (Note: The sample background is a public group for demonstration purposes. For private deployment, it's recommended to use a private group for security reasons.)

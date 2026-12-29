@@ -1,0 +1,424 @@
+import { nowIso } from "../html";
+import type { TelegramUser } from "../telegram/types";
+import type {
+  BroadcastJobRow,
+  MediaGroupRow,
+  PendingMediaGroupRow,
+  UserRow,
+  UserRuntimeRow,
+} from "./types";
+
+export class Repo {
+  constructor(
+    private readonly db: D1Database,
+    private readonly adminGroupId: number,
+  ) {}
+
+  async upsertUser(user: TelegramUser): Promise<void> {
+    const existing = await this.getUserById(user.id);
+    const now = nowIso();
+    if (existing) {
+      await this.db
+        .prepare(
+          `UPDATE "user"
+           SET first_name = ?, last_name = ?, username = ?, is_premium = ?,
+               first_seen_at = COALESCE(first_seen_at, ?), updated_at = ?
+           WHERE user_id = ?`,
+        )
+        .bind(
+          user.first_name,
+          user.last_name ?? null,
+          user.username ?? null,
+          user.is_premium ? 1 : 0,
+          now,
+          now,
+          user.id,
+        )
+        .run();
+      return;
+    }
+    await this.db
+      .prepare(
+        `INSERT INTO "user" (
+           user_id, first_name, last_name, username, is_premium,
+           first_seen_at, updated_at, message_thread_id, is_banned
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+      )
+      .bind(
+        user.id,
+        user.first_name,
+        user.last_name ?? null,
+        user.username ?? null,
+        user.is_premium ? 1 : 0,
+        now,
+        now,
+      )
+      .run();
+  }
+
+  async touchUserActivity(userId: number): Promise<void> {
+    await this.db
+      .prepare(`UPDATE "user" SET last_message_at = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(nowIso(), nowIso(), userId)
+      .run();
+  }
+
+  async getUserById(userId: number): Promise<UserRow | null> {
+    return this.db.prepare(`SELECT * FROM "user" WHERE user_id = ?`).bind(userId).first<UserRow>();
+  }
+
+  async getUserByThread(threadId: number): Promise<UserRow | null> {
+    return this.db
+      .prepare(`SELECT * FROM "user" WHERE message_thread_id = ?`)
+      .bind(threadId)
+      .first<UserRow>();
+  }
+
+  async getUserByUsername(username: string): Promise<UserRow | null> {
+    const handle = username.replace(/^@/, "").trim();
+    if (!handle) {
+      return null;
+    }
+    return this.db
+      .prepare(`SELECT * FROM "user" WHERE lower(username) = lower(?)`)
+      .bind(handle)
+      .first<UserRow>();
+  }
+
+  async setUserTopic(userId: number, threadId: number): Promise<void> {
+    await this.db
+      .prepare(`UPDATE "user" SET message_thread_id = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(threadId, nowIso(), userId)
+      .run();
+  }
+
+  async resetUserTopic(userId: number): Promise<void> {
+    await this.setUserTopic(userId, 0);
+  }
+
+  async getThreadStatus(threadId: number): Promise<string> {
+    const row = await this.db
+      .prepare(`SELECT status FROM formn_status WHERE chat_id = ? AND message_thread_id = ?`)
+      .bind(this.adminGroupId, threadId)
+      .first<{ status: string }>();
+    return row?.status ?? "opened";
+  }
+
+  async setThreadStatus(threadId: number, status: string): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO formn_status (chat_id, message_thread_id, status)
+         VALUES (?, ?, ?)
+         ON CONFLICT(chat_id, message_thread_id) DO UPDATE SET status = excluded.status`,
+      )
+      .bind(this.adminGroupId, threadId, status)
+      .run();
+  }
+
+  async saveMessageMap(userId: number, userMessageId: number, groupMessageId: number): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO message_map (user_chat_message_id, group_chat_message_id, user_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .bind(userMessageId, groupMessageId, userId, nowIso())
+      .run();
+  }
+
+  async findGroupReplyId(userMessageId: number): Promise<number | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT group_chat_message_id FROM message_map
+         WHERE user_chat_message_id = ? ORDER BY id DESC LIMIT 1`,
+      )
+      .bind(userMessageId)
+      .first<{ group_chat_message_id: number }>();
+    return row?.group_chat_message_id ?? null;
+  }
+
+  async findUserReplyId(groupMessageId: number): Promise<number | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT user_chat_message_id FROM message_map
+         WHERE group_chat_message_id = ? ORDER BY id DESC LIMIT 1`,
+      )
+      .bind(groupMessageId)
+      .first<{ user_chat_message_id: number }>();
+    return row?.user_chat_message_id ?? null;
+  }
+
+  async saveMediaGroupMessage(
+    chatId: number,
+    messageId: number,
+    mediaGroupId: string,
+    captionHtml: string | null,
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO media_group_message
+           (chat_id, message_id, media_group_id, caption_html, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(chatId, messageId, mediaGroupId, captionHtml, nowIso())
+      .run();
+  }
+
+  async getMediaGroupMessages(chatId: number, mediaGroupId: string): Promise<MediaGroupRow[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT * FROM media_group_message
+         WHERE chat_id = ? AND media_group_id = ?
+         ORDER BY message_id ASC`,
+      )
+      .bind(chatId, mediaGroupId)
+      .all<MediaGroupRow>();
+    return result.results ?? [];
+  }
+
+  async getUserMessageIds(userId: number): Promise<number[]> {
+    const result = await this.db
+      .prepare(`SELECT user_chat_message_id FROM message_map WHERE user_id = ?`)
+      .bind(userId)
+      .all<{ user_chat_message_id: number }>();
+    return (result.results ?? []).map((row) => row.user_chat_message_id);
+  }
+
+  async countAllUsers(): Promise<number> {
+    const row = await this.db.prepare(`SELECT COUNT(*) AS n FROM "user"`).first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async countBannedUsers(): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM "user" WHERE is_banned = 1`)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async getBannedUsers(offset: number, limit: number): Promise<UserRow[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT * FROM "user" WHERE is_banned = 1
+         ORDER BY banned_at IS NULL, banned_at DESC, id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(limit, Math.max(offset, 0))
+      .all<UserRow>();
+    return result.results ?? [];
+  }
+
+  async setUserNote(userId: number, note: string | null): Promise<UserRow | null> {
+    await this.db
+      .prepare(`UPDATE "user" SET admin_note = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(note, nowIso(), userId)
+      .run();
+    return this.getUserById(userId);
+  }
+
+  async countMessageMaps(): Promise<number> {
+    const row = await this.db.prepare(`SELECT COUNT(*) AS n FROM message_map`).first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async countUserMessages(userId: number): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM message_map WHERE user_id = ?`)
+      .bind(userId)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async countUsersSince(sinceIso: string): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM "user" WHERE first_seen_at IS NOT NULL AND first_seen_at >= ?`)
+      .bind(sinceIso)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async countMessagesSince(sinceIso: string): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM message_map WHERE created_at IS NOT NULL AND created_at >= ?`)
+      .bind(sinceIso)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async countTopicsByStatus(status: string): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM formn_status WHERE chat_id = ? AND status = ?`)
+      .bind(this.adminGroupId, status)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  async setUserBan(
+    userId: number,
+    banned: boolean,
+    adminId: number | null,
+    reason: string | null,
+  ): Promise<UserRow | null> {
+    if (banned) {
+      await this.db
+        .prepare(
+          `UPDATE "user"
+           SET is_banned = 1, banned_at = ?, banned_by = ?, ban_reason = ?, updated_at = ?
+           WHERE user_id = ?`,
+        )
+        .bind(nowIso(), adminId, reason, nowIso(), userId)
+        .run();
+    } else {
+      await this.db
+        .prepare(
+          `UPDATE "user"
+           SET is_banned = 0, banned_at = NULL, banned_by = NULL, ban_reason = NULL, updated_at = ?
+           WHERE user_id = ?`,
+        )
+        .bind(nowIso(), userId)
+        .run();
+    }
+    return this.getUserById(userId);
+  }
+
+  async getIdleOpenTopics(idleBeforeIso: string): Promise<Array<{ user_id: number; message_thread_id: number }>> {
+    const result = await this.db
+      .prepare(
+        `SELECT u.user_id, u.message_thread_id
+         FROM "user" u
+         JOIN formn_status f
+           ON f.message_thread_id = u.message_thread_id AND f.chat_id = ?
+         WHERE u.message_thread_id != 0
+           AND f.status = 'opened'
+           AND u.last_message_at IS NOT NULL
+           AND u.last_message_at < ?`,
+      )
+      .bind(this.adminGroupId, idleBeforeIso)
+      .all<{ user_id: number; message_thread_id: number }>();
+    return result.results ?? [];
+  }
+
+  async getRuntime(userId: number): Promise<UserRuntimeRow> {
+    const existing = await this.db
+      .prepare(`SELECT * FROM user_runtime WHERE user_id = ?`)
+      .bind(userId)
+      .first<UserRuntimeRow>();
+    if (existing) {
+      return existing;
+    }
+    await this.db.prepare(`INSERT OR IGNORE INTO user_runtime (user_id) VALUES (?)`).bind(userId).run();
+    return {
+      user_id: userId,
+      is_human: 0,
+      last_message_time: null,
+      captcha_fail_count: 0,
+      captcha_block_until: null,
+      captcha_state: null,
+      captcha_verified_at: null,
+      last_captcha_time: null,
+    };
+  }
+
+  async saveRuntime(row: UserRuntimeRow): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO user_runtime (
+           user_id, is_human, last_message_time, captcha_fail_count,
+           captcha_block_until, captcha_state, captcha_verified_at, last_captcha_time
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           is_human = excluded.is_human,
+           last_message_time = excluded.last_message_time,
+           captcha_fail_count = excluded.captcha_fail_count,
+           captcha_block_until = excluded.captcha_block_until,
+           captcha_state = excluded.captcha_state,
+           captcha_verified_at = excluded.captcha_verified_at,
+           last_captcha_time = excluded.last_captcha_time`,
+      )
+      .bind(
+        row.user_id,
+        row.is_human,
+        row.last_message_time,
+        row.captcha_fail_count,
+        row.captcha_block_until,
+        row.captcha_state,
+        row.captcha_verified_at,
+        row.last_captcha_time,
+      )
+      .run();
+  }
+
+  async markUpdateProcessed(updateId: number): Promise<boolean> {
+    const result = await this.db
+      .prepare(`INSERT OR IGNORE INTO processed_update (update_id, processed_at) VALUES (?, ?)`)
+      .bind(updateId, nowIso())
+      .run();
+    return (result.meta.changes ?? 0) > 0;
+  }
+
+  async enqueueBroadcast(fromChatId: number, messageId: number): Promise<number> {
+    const result = await this.db
+      .prepare(
+        `INSERT INTO broadcast_job (from_chat_id, message_id, created_at, status)
+         VALUES (?, ?, ?, 'pending')`,
+      )
+      .bind(fromChatId, messageId, nowIso())
+      .run();
+    return Number(result.meta.last_row_id);
+  }
+
+  async getPendingBroadcast(): Promise<BroadcastJobRow | null> {
+    return this.db
+      .prepare(`SELECT * FROM broadcast_job WHERE status IN ('pending', 'running') ORDER BY id ASC LIMIT 1`)
+      .first<BroadcastJobRow>();
+  }
+
+  async updateBroadcast(job: BroadcastJobRow): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE broadcast_job
+         SET cursor_user_id = ?, success_count = ?, failed_count = ?, status = ?
+         WHERE id = ?`,
+      )
+      .bind(job.cursor_user_id, job.success_count, job.failed_count, job.status, job.id)
+      .run();
+  }
+
+  async nextBroadcastUsers(afterUserId: number, limit: number): Promise<UserRow[]> {
+    const result = await this.db
+      .prepare(`SELECT * FROM "user" WHERE user_id > ? ORDER BY user_id ASC LIMIT ?`)
+      .bind(afterUserId, limit)
+      .all<UserRow>();
+    return result.results ?? [];
+  }
+
+  async upsertPendingMediaGroup(row: PendingMediaGroupRow): Promise<boolean> {
+    const existing = await this.db
+      .prepare(`SELECT name FROM pending_media_group WHERE name = ?`)
+      .bind(row.name)
+      .first<{ name: string }>();
+    if (existing) {
+      return false;
+    }
+    await this.db
+      .prepare(
+        `INSERT INTO pending_media_group
+           (name, from_chat_id, target_id, media_group_id, direction, due_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(row.name, row.from_chat_id, row.target_id, row.media_group_id, row.direction, row.due_at)
+      .run();
+    return true;
+  }
+
+  async deletePendingMediaGroup(name: string): Promise<void> {
+    await this.db.prepare(`DELETE FROM pending_media_group WHERE name = ?`).bind(name).run();
+  }
+
+  async dueMediaGroups(nowMs: number): Promise<PendingMediaGroupRow[]> {
+    const result = await this.db
+      .prepare(`SELECT * FROM pending_media_group WHERE due_at <= ?`)
+      .bind(nowMs)
+      .all<PendingMediaGroupRow>();
+    return result.results ?? [];
+  }
+}

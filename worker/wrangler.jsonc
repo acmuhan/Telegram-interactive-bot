@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "telegram-interactive-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "triggers": {
+    "crons": ["* * * * *", "0 * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "interactive-bot",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER_GATE", "class_name": "UserGate" },
+      { "name": "MEDIA_GROUP", "class_name": "MediaGroupRelay" },
+      { "name": "BROADCAST", "class_name": "BroadcastRunner" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["UserGate", "MediaGroupRelay", "BroadcastRunner"]
+    }
+  ],
+  "vars": {
+    "APP_NAME": "interactive-bot",
+    "WELCOME_MESSAGE": "您好，请问有什么可以帮助您的吗？",
+    "ADMIN_GROUP_ID": "-1000000000000",
+    "ADMIN_USER_IDS": "123456789,987654321",
+    "DELETE_TOPIC_AS_FOREVER_BAN": "FALSE",
+    "DELETE_USER_MESSAGE_ON_CLEAR_CMD": "FALSE",
+    "DISABLE_CAPTCHA": "FALSE",
+    "MESSAGE_INTERVAL": "5",
+    "CAPTCHA_COOLDOWN_SECONDS": "30",
+    "MEDIA_GROUP_DELAY": "3",
+    "IDLE_CLOSE_HOURS": "0",
+    "LOG_LEVEL": "INFO"
+  },
+  "secrets": {
+    "required": ["BOT_TOKEN", "WEBHOOK_SECRET"]
+  }
+}

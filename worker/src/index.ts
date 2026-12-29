@@ -1,0 +1,102 @@
+import { loadConfig } from "./config";
+import { secretsEqual } from "./crypto";
+import { BroadcastRunner } from "./durable/broadcast";
+import { MediaGroupRelay, buildContext } from "./durable/media-group";
+import { UserGate } from "./durable/user-gate";
+import { handleUpdate } from "./handlers/router";
+import { processBroadcastBatch } from "./jobs/broadcast";
+import { closeIdleTopics, flushDueMediaGroups } from "./jobs/idle-close";
+import { createLogger } from "./log";
+import type { TelegramUpdate } from "./telegram/types";
+import { ADMIN_COMMANDS, PRIVATE_COMMANDS } from "./texts";
+
+export { BroadcastRunner, MediaGroupRelay, UserGate };
+
+const WEBHOOK_PATH = "/telegram";
+
+export default {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+      return Response.json({ ok: true, service: "telegram-interactive-bot" });
+    }
+    if (request.method !== "POST" || url.pathname !== WEBHOOK_PATH) {
+      return new Response("Not found", { status: 404 });
+    }
+
+    let config;
+    try {
+      config = loadConfig(env);
+    } catch (error) {
+      const logger = createLogger(env.LOG_LEVEL);
+      logger.error("Invalid worker config", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return new Response("misconfigured", { status: 500 });
+    }
+
+    const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
+    if (!(await secretsEqual(provided, config.webhookSecret))) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    const app = buildContext(env);
+    let update: TelegramUpdate;
+    try {
+      update = (await request.json()) as TelegramUpdate;
+    } catch {
+      return new Response("Bad request", { status: 400 });
+    }
+    if (typeof update.update_id !== "number") {
+      return new Response("Bad request", { status: 400 });
+    }
+
+    const fresh = await app.repo.markUpdateProcessed(update.update_id);
+    if (!fresh) {
+      return new Response("OK");
+    }
+
+    try {
+      await handleUpdate(app, update);
+    } catch (error) {
+      app.logger.error("Exception while handling update", {
+        updateId: update.update_id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return new Response("Error", { status: 500 });
+    }
+    return new Response("OK");
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const app = buildContext(env);
+    try {
+      if (controller.cron === "* * * * *") {
+        await flushDueMediaGroups(app);
+        const more = await processBroadcastBatch(app);
+        if (more) {
+          await env.BROADCAST.getByName("broadcast").kick();
+        }
+      }
+      if (controller.cron === "0 * * * *") {
+        await closeIdleTopics(app);
+      }
+    } catch (error) {
+      app.logger.error("Scheduled job failed", {
+        cron: controller.cron,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+export async function registerBotCommands(env: Env): Promise<void> {
+  const app = buildContext(env);
+  await app.telegram.setMyCommands(PRIVATE_COMMANDS, { type: "default" });
+  await app.telegram.setMyCommands(PRIVATE_COMMANDS, { type: "all_private_chats" });
+  await app.telegram.setMyCommands(ADMIN_COMMANDS, {
+    type: "chat",
+    chat_id: app.config.adminGroupId,
+  });
+  await app.telegram.setChatMenuButton();
+}
