@@ -69,7 +69,7 @@ export default {
         updateId: update.update_id,
         error: error instanceof Error ? error.message : String(error),
       });
-      const status = error instanceof TelegramError && error.errorCode === 429 ? 503 : 500;
+      const status = error instanceof TelegramError && error.isRetryable ? 503 : 500;
       return new Response("Error", { status });
     }
     return new Response("OK");
