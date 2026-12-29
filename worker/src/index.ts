@@ -4,7 +4,6 @@ import { BroadcastRunner } from "./durable/broadcast";
 import { MediaGroupRelay, buildContext } from "./durable/media-group";
 import { UserGate } from "./durable/user-gate";
 import { handleUpdate } from "./handlers/router";
-import { processBroadcastBatch } from "./jobs/broadcast";
 import { closeIdleTopics, flushDueMediaGroups } from "./jobs/idle-close";
 import { createLogger } from "./log";
 import type { TelegramUpdate } from "./telegram/types";
@@ -51,14 +50,16 @@ export default {
       return new Response("Bad request", { status: 400 });
     }
 
-    const fresh = await app.repo.markUpdateProcessed(update.update_id);
-    if (!fresh) {
+    const claim = await app.repo.claimUpdate(update.update_id);
+    if (claim === "duplicate") {
       return new Response("OK");
     }
 
     try {
       await handleUpdate(app, update);
+      await app.repo.completeUpdate(update.update_id);
     } catch (error) {
+      await app.repo.releaseUpdate(update.update_id);
       app.logger.error("Exception while handling update", {
         updateId: update.update_id,
         error: error instanceof Error ? error.message : String(error),
@@ -73,8 +74,7 @@ export default {
     try {
       if (controller.cron === "* * * * *") {
         await flushDueMediaGroups(app);
-        const more = await processBroadcastBatch(app);
-        if (more) {
+        if (await app.repo.getPendingBroadcast()) {
           await env.BROADCAST.getByName("broadcast").kick();
         }
       }

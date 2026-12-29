@@ -43,10 +43,15 @@ export function userStartMarkup(userId: number): InlineKeyboardMarkup {
   };
 }
 
-export function captchaMarkup(userId: number, options: string[]): InlineKeyboardMarkup {
+export function captchaMarkup(
+  userId: number,
+  options: string[],
+  challengeId: number,
+): InlineKeyboardMarkup {
+  const stamp = String(Math.floor(challengeId));
   const buttons = options.map((opt) => ({
     text: opt,
-    callback_data: `captcha:${userId}:digit:${opt}`,
+    callback_data: `captcha:${userId}:digit:${opt}:${stamp}`,
   }));
   const rows: InlineKeyboardMarkup["inline_keyboard"] = [];
   for (let i = 0; i < buttons.length; i += 5) {

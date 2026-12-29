@@ -1,10 +1,14 @@
 import { env, exports } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "./apply-migrations";
 
 describe("webhook", () => {
   beforeAll(async () => {
     await applyMigrations();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("exposes a health endpoint", async () => {
@@ -22,15 +26,26 @@ describe("webhook", () => {
     expect(response.status).toBe(401);
   });
 
-  it("accepts a verified webhook and ignores duplicate update ids", async () => {
+  it("handles a verified update once even if Telegram retries it", async () => {
+    let sendCount = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      if (String(input).includes("/sendMessage")) {
+        sendCount += 1;
+      }
+      return Response.json({
+        ok: true,
+        result: { message_id: 10, date: 1, chat: { id: 777, type: "private" } },
+      });
+    });
+
     const body = JSON.stringify({
       update_id: 42,
       message: {
         message_id: 1,
         date: 1,
-        chat: { id: 99, type: "channel" },
-        from: { id: 99, first_name: "Ignored" },
-        text: "noop",
+        chat: { id: 777, type: "private" },
+        from: { id: 777, first_name: "Lin" },
+        text: "/start",
       },
     });
     const headers = {
@@ -49,9 +64,10 @@ describe("webhook", () => {
       body,
     });
     expect(second.status).toBe(200);
-    const row = await env.DB.prepare("SELECT update_id FROM processed_update WHERE update_id = 42").first<{
-      update_id: number;
+    expect(sendCount).toBe(1);
+    const row = await env.DB.prepare("SELECT status FROM processed_update WHERE update_id = 42").first<{
+      status: string;
     }>();
-    expect(row?.update_id).toBe(42);
+    expect(row?.status).toBe("done");
   });
 });

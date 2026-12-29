@@ -21,11 +21,28 @@ interface MediaGroupSchedule {
  */
 export class MediaGroupRelay extends DurableObject<Env> {
   async schedule(job: MediaGroupSchedule): Promise<void> {
+    const completed = await this.ctx.storage.get<boolean>("completed");
+    if (completed) {
+      const ctx = buildContext(this.env);
+      const remaining = await ctx.repo.countUndeliveredMediaGroup(job.fromChatId, job.mediaGroupId);
+      if (remaining === 0) {
+        return;
+      }
+      await this.ctx.storage.delete("completed");
+    }
     await this.ctx.storage.put("job", job);
     const existing = await this.ctx.storage.getAlarm();
     if (existing === null) {
       await this.ctx.storage.setAlarm(Date.now() + job.delayMs);
     }
+  }
+
+  async noteLatePart(): Promise<void> {
+    const job = await this.ctx.storage.get<MediaGroupSchedule>("job");
+    if (!job) {
+      return;
+    }
+    await this.ctx.storage.put("late", true);
   }
 
   override async alarm(): Promise<void> {
@@ -34,9 +51,16 @@ export class MediaGroupRelay extends DurableObject<Env> {
       return;
     }
     const ctx = buildContext(this.env);
-    await relayMediaGroup(ctx, job.fromChatId, job.targetId, job.mediaGroupId, job.direction);
+    const result = await relayMediaGroup(ctx, job.fromChatId, job.targetId, job.mediaGroupId, job.direction);
+    const late = await this.ctx.storage.get<boolean>("late");
+    if (result === "more" || late) {
+      await this.ctx.storage.delete("late");
+      await this.ctx.storage.setAlarm(Date.now() + 250);
+      return;
+    }
     await ctx.repo.deletePendingMediaGroup(job.name);
     await this.ctx.storage.delete("job");
+    await this.ctx.storage.put("completed", true);
   }
 }
 

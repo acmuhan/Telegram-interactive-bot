@@ -27,7 +27,7 @@ export async function sendCaptchaChallenge(
     await ctx.repo.saveRuntime(runtime);
   }
   const text = captchaText(state);
-  const markup = captchaMarkup(userId, state.options);
+  const markup = captchaMarkup(userId, state.options, state.created_at);
   if (options.query?.message) {
     const message = options.query.message;
     await safeEditText(
@@ -71,13 +71,14 @@ export async function checkHuman(
 
 export async function handleCaptchaCallback(ctx: AppContext, query: TelegramCallbackQuery): Promise<void> {
   const parts = query.data?.split(":") ?? [];
-  if (parts.length !== 4 || parts[0] !== "captcha") {
+  if ((parts.length !== 4 && parts.length !== 5) || parts[0] !== "captcha") {
     await ctx.telegram.answerCallbackQuery(query.id, "验证请求无效。");
     return;
   }
   const userId = parts[1];
   const action = parts[2];
   const value = parts[3];
+  const challengeId = parts[4];
   if (userId !== String(query.from.id)) {
     await ctx.telegram.answerCallbackQuery(query.id, "该验证不属于当前用户。", true);
     return;
@@ -107,6 +108,11 @@ export async function handleCaptchaCallback(ctx: AppContext, query: TelegramCall
   if (!state || state.expires_at <= now) {
     await ctx.telegram.answerCallbackQuery(query.id, "验证题已过期，已为您刷新。");
     await sendCaptchaChallenge(ctx, chatId, query.from.id, { forceNew: true, query });
+    return;
+  }
+  if (challengeId && challengeId !== String(Math.floor(state.created_at))) {
+    await ctx.telegram.answerCallbackQuery(query.id, "验证题已更新，请使用最新题目。");
+    await sendCaptchaChallenge(ctx, chatId, query.from.id, { query });
     return;
   }
   if (action !== "digit") {

@@ -17,6 +17,12 @@ export async function handleUpdate(ctx: AppContext, update: TelegramUpdate): Pro
   }
 
   const command = parseCommand(message.text);
+  if (command?.targetBot) {
+    const me = await ctx.telegram.getMe();
+    if (me.username && command.targetBot.toLowerCase() !== me.username.toLowerCase()) {
+      return;
+    }
+  }
   if (message.chat.type === "private") {
     if (command?.name === "start") {
       await handleStart(ctx, message, message.from);

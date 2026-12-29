@@ -36,7 +36,7 @@ describe("markup", () => {
   });
 
   it("chunks captcha options into rows of five", () => {
-    const markup = captchaMarkup(7, ["1", "2", "3", "4", "5", "6"]);
+    const markup = captchaMarkup(7, ["1", "2", "3", "4", "5", "6"], 1000);
     expect(markup.inline_keyboard[0]).toHaveLength(5);
     expect(markup.inline_keyboard[1]).toHaveLength(1);
     expect(markup.inline_keyboard.at(-1)?.[0]?.text).toBe("刷新验证题");

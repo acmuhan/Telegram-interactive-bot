@@ -30,6 +30,7 @@ describe("command parsing", () => {
     expect(parseCommand("/ban@SomeBot 42 广告")).toEqual({
       name: "ban",
       args: ["42", "广告"],
+      targetBot: "SomeBot",
     });
     expect(parseCommand("hello")).toBeNull();
   });

@@ -23,7 +23,7 @@ English docs: [README.md](./README.md)
 
 ## 准备
 
-1. 安装 Node.js 20+。
+1. 安装 Node.js 22.19 或更高版本。
 2. 登录 Cloudflare：`npx wrangler login`。
 3. 创建 D1 数据库：
 
@@ -94,7 +94,7 @@ node scripts/import-sqlite.mjs ../data/db.sqlite3 > dump.sql
 npx wrangler d1 execute interactive-bot --remote --file=dump.sql
 ```
 
-请先应用 `migrations/0001_init.sql`。导入脚本会去掉 SQLite dump 里 D1 不接受的事务语句。验证码运行时表是新表，旧 pickle 不会导入；用户需要重新完成一次验证（若未关闭验证码）。
+请先应用 D1 迁移。导入脚本只写入带明确列名的数据 `INSERT`，并把时间戳规范成 ISO 格式。验证码运行时表是新表，旧 pickle 不会导入；用户需要重新完成一次验证（若未关闭验证码）。
 
 ## 本地检查
 

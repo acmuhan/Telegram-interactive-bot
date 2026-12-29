@@ -14,7 +14,12 @@ export async function forwardUserToAdmin(
 ): Promise<void> {
   const runtime = await ctx.repo.getRuntime(user.id);
   const now = Date.now() / 1000;
+  const continuingAlbum = Boolean(
+    message.media_group_id &&
+      (await ctx.repo.countUndeliveredMediaGroup(message.chat.id, String(message.media_group_id))) > 0,
+  );
   if (
+    !continuingAlbum &&
     ctx.config.messageInterval &&
     (runtime.last_message_time ?? 0) > now - ctx.config.messageInterval
   ) {
@@ -38,8 +43,7 @@ export async function forwardUserToAdmin(
     return;
   }
 
-  runtime.last_message_time = now;
-  await ctx.repo.saveRuntime(runtime);
+  await ctx.repo.touchLastMessageTime(user.id, now);
   await ctx.repo.touchUserActivity(user.id);
 
   const gate = ctx.env.USER_GATE.getByName(String(user.id));
@@ -77,7 +81,7 @@ export async function forwardUserToAdmin(
     message_thread_id: threadId,
   };
   if (message.reply_to_message) {
-    const replyId = await ctx.repo.findGroupReplyId(message.reply_to_message.message_id);
+    const replyId = await ctx.repo.findGroupReplyId(user.id, message.reply_to_message.message_id);
     if (replyId) {
       copyParams.reply_to_message_id = replyId;
     }

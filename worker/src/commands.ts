@@ -1,6 +1,7 @@
 export interface ParsedCommand {
   name: string;
   args: string[];
+  targetBot?: string;
 }
 
 export function parseCommand(text: string | undefined): ParsedCommand | null {
@@ -11,11 +12,12 @@ export function parseCommand(text: string | undefined): ParsedCommand | null {
   if (!head) {
     return null;
   }
-  const name = head.slice(1).split("@")[0]?.toLowerCase() ?? "";
+  const [rawName, targetBot] = head.slice(1).split("@");
+  const name = rawName?.toLowerCase() ?? "";
   if (!name) {
     return null;
   }
-  return { name, args: rest };
+  return targetBot ? { name, args: rest, targetBot } : { name, args: rest };
 }
 
 export function chunked<T>(values: T[], size = 100): T[][] {

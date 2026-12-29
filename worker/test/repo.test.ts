@@ -27,7 +27,7 @@ describe("repo", () => {
     expect((await repo.getUserByThread(77))?.user_id).toBe(1001);
 
     await repo.saveMessageMap(1001, 10, 20);
-    expect(await repo.findGroupReplyId(10)).toBe(20);
+    expect(await repo.findGroupReplyId(1001, 10)).toBe(20);
     expect(await repo.findUserReplyId(20)).toBe(10);
 
     await repo.setUserNote(1001, "vip");

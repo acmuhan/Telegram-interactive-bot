@@ -23,7 +23,7 @@ KV is not used. Captcha state lives in D1, so `ENABLE_PICKLE_PERSISTENCE` is unn
 
 ## Setup
 
-1. Install Node.js 20+.
+1. Install Node.js 22.19 or later.
 2. Log in: `npx wrangler login`.
 3. Create the D1 database:
 
@@ -94,7 +94,7 @@ node scripts/import-sqlite.mjs ../data/db.sqlite3 > dump.sql
 npx wrangler d1 execute interactive-bot --remote --file=dump.sql
 ```
 
-Apply `migrations/0001_init.sql` first. The import script strips transaction statements that D1 rejects. Captcha runtime state is a new table; old pickle files are not imported, so users complete verification once more unless captcha is disabled.
+Apply the D1 migrations first. The import script writes data-only `INSERT` statements with explicit column names and normalized timestamps. Captcha runtime state is a new table; old pickle files are not imported, so users complete verification once more unless captcha is disabled.
 
 ## Local checks
 

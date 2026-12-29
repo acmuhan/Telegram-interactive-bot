@@ -14,7 +14,16 @@ import { userFullName } from "../telegram/types";
  * an in-process asyncio.Lock for the same reason).
  */
 export class UserGate extends DurableObject<Env> {
-  async ensureTopic(user: TelegramUser): Promise<number> {
+  private pending: Promise<number> | null = null;
+
+  ensureTopic(user: TelegramUser): Promise<number> {
+    this.pending ??= this.ensureTopicOnce(user).finally(() => {
+      this.pending = null;
+    });
+    return this.pending;
+  }
+
+  private async ensureTopicOnce(user: TelegramUser): Promise<number> {
     const config = loadConfig(this.env);
     const logger = createLogger(config.logLevel);
     const repo = new Repo(this.env.DB, config.adminGroupId);

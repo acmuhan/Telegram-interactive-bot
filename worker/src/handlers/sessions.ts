@@ -36,7 +36,21 @@ export async function applyUnban(ctx: AppContext, adminId: number, targetUserId:
     return `未找到用户 <code>${targetUserId}</code>。请确认该用户已经与机器人产生过会话记录。`;
   }
   if (target.message_thread_id) {
-    await ctx.repo.setThreadStatus(target.message_thread_id, "opened");
+    try {
+      await ctx.telegram.reopenForumTopic(ctx.config.adminGroupId, target.message_thread_id);
+      await ctx.repo.setThreadStatus(target.message_thread_id, "opened");
+    } catch (error) {
+      const description = error instanceof Error ? error.message.toLowerCase() : "";
+      if (description.includes("not closed") || description.includes("topic_not_modified")) {
+        await ctx.repo.setThreadStatus(target.message_thread_id, "opened");
+      } else {
+        ctx.logger.warning("Failed to reopen topic after unban", {
+          threadId: target.message_thread_id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return `已解除封禁用户 <code>${targetUserId}</code>，但重新打开话题失败，请手动重开会话。`;
+      }
+    }
   }
   try {
     await ctx.telegram.sendMessage(targetUserId, "封禁已解除，您可以继续使用本服务。");
@@ -57,7 +71,6 @@ export async function applyClose(ctx: AppContext, targetUserId: number): Promise
   if ((await ctx.repo.getThreadStatus(target.message_thread_id)) === "closed") {
     return "该会话已处于关闭状态。";
   }
-  await ctx.repo.setThreadStatus(target.message_thread_id, "closed");
   try {
     await ctx.telegram.closeForumTopic(ctx.config.adminGroupId, target.message_thread_id);
   } catch (error) {
@@ -65,7 +78,9 @@ export async function applyClose(ctx: AppContext, targetUserId: number): Promise
       threadId: target.message_thread_id,
       error: error instanceof Error ? error.message : String(error),
     });
+    return `关闭用户 <code>${targetUserId}</code> 的会话失败，请稍后重试。`;
   }
+  await ctx.repo.setThreadStatus(target.message_thread_id, "closed");
   try {
     await ctx.telegram.sendMessage(
       targetUserId,
@@ -88,7 +103,6 @@ export async function applyReopen(ctx: AppContext, targetUserId: number): Promis
   if ((await ctx.repo.getThreadStatus(target.message_thread_id)) === "opened") {
     return "该会话已处于开启状态。";
   }
-  await ctx.repo.setThreadStatus(target.message_thread_id, "opened");
   try {
     await ctx.telegram.reopenForumTopic(ctx.config.adminGroupId, target.message_thread_id);
   } catch (error) {
@@ -96,7 +110,9 @@ export async function applyReopen(ctx: AppContext, targetUserId: number): Promis
       threadId: target.message_thread_id,
       error: error instanceof Error ? error.message : String(error),
     });
+    return `重新开启用户 <code>${targetUserId}</code> 的会话失败，请稍后重试。`;
   }
+  await ctx.repo.setThreadStatus(target.message_thread_id, "opened");
   try {
     await ctx.telegram.sendMessage(targetUserId, "会话已重新开启，您可以继续发送消息。");
   } catch (error) {

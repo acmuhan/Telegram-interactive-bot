@@ -23,9 +23,10 @@ export async function processBroadcastBatch(ctx: AppContext): Promise<boolean> {
   }
 
   for (const user of users) {
-    job.cursor_user_id = user.user_id;
     if (isBanned(user)) {
       job.failed_count += 1;
+      job.cursor_user_id = user.user_id;
+      await ctx.repo.updateBroadcast(job);
       continue;
     }
     try {
@@ -35,8 +36,16 @@ export async function processBroadcastBatch(ctx: AppContext): Promise<boolean> {
         message_id: job.message_id,
       });
       job.success_count += 1;
+      job.cursor_user_id = user.user_id;
+      await ctx.repo.updateBroadcast(job);
     } catch (error) {
+      if (error instanceof TelegramError && error.errorCode === 429) {
+        await ctx.repo.updateBroadcast(job);
+        throw error;
+      }
       job.failed_count += 1;
+      job.cursor_user_id = user.user_id;
+      await ctx.repo.updateBroadcast(job);
       if (!(error instanceof TelegramError)) {
         ctx.logger.warning("Broadcast copy failed", {
           userId: user.user_id,
@@ -45,6 +54,5 @@ export async function processBroadcastBatch(ctx: AppContext): Promise<boolean> {
       }
     }
   }
-  await ctx.repo.updateBroadcast(job);
   return true;
 }

@@ -63,7 +63,7 @@ export function buildBanListText(users: UserRow[], offset: number, total: number
   const start = offset + 1;
   const lines = [`<b>封禁用户列表</b>（${start}-${offset + users.length} / 共 ${total}）`];
   users.forEach((item, index) => {
-    const reason = escapeHtml(item.ban_reason || "无备注");
+    const reason = escapeHtml((item.ban_reason || "无备注").slice(0, 80));
     const bannedBy = item.banned_by ? `<code>${item.banned_by}</code>` : "未知管理员";
     lines.push(
       `\n${start + index}. ${formatUserLabel(item)}\n` +
@@ -72,7 +72,12 @@ export function buildBanListText(users: UserRow[], offset: number, total: number
         `备注：${reason}`,
     );
   });
-  return lines.join("\n");
+  let text = lines.join("\n");
+  while (text.length > 4000 && lines.length > 2) {
+    lines.pop();
+    text = `${lines.join("\n")}\n\n列表过长，已截断。请使用翻页或减小数量。`;
+  }
+  return text;
 }
 
 export function buildStatsText(

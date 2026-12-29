@@ -15,34 +15,20 @@ export class Repo {
   ) {}
 
   async upsertUser(user: TelegramUser): Promise<void> {
-    const existing = await this.getUserById(user.id);
     const now = nowIso();
-    if (existing) {
-      await this.db
-        .prepare(
-          `UPDATE "user"
-           SET first_name = ?, last_name = ?, username = ?, is_premium = ?,
-               first_seen_at = COALESCE(first_seen_at, ?), updated_at = ?
-           WHERE user_id = ?`,
-        )
-        .bind(
-          user.first_name,
-          user.last_name ?? null,
-          user.username ?? null,
-          user.is_premium ? 1 : 0,
-          now,
-          now,
-          user.id,
-        )
-        .run();
-      return;
-    }
     await this.db
       .prepare(
         `INSERT INTO "user" (
            user_id, first_name, last_name, username, is_premium,
            first_seen_at, updated_at, message_thread_id, is_banned
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
+         ON CONFLICT(user_id) DO UPDATE SET
+           first_name = excluded.first_name,
+           last_name = excluded.last_name,
+           username = excluded.username,
+           is_premium = excluded.is_premium,
+           first_seen_at = COALESCE("user".first_seen_at, excluded.first_seen_at),
+           updated_at = excluded.updated_at`,
       )
       .bind(
         user.id,
@@ -125,13 +111,13 @@ export class Repo {
       .run();
   }
 
-  async findGroupReplyId(userMessageId: number): Promise<number | null> {
+  async findGroupReplyId(userId: number, userMessageId: number): Promise<number | null> {
     const row = await this.db
       .prepare(
         `SELECT group_chat_message_id FROM message_map
-         WHERE user_chat_message_id = ? ORDER BY id DESC LIMIT 1`,
+         WHERE user_id = ? AND user_chat_message_id = ? ORDER BY id DESC LIMIT 1`,
       )
-      .bind(userMessageId)
+      .bind(userId, userMessageId)
       .first<{ group_chat_message_id: number }>();
     return row?.group_chat_message_id ?? null;
   }
@@ -167,12 +153,32 @@ export class Repo {
     const result = await this.db
       .prepare(
         `SELECT * FROM media_group_message
-         WHERE chat_id = ? AND media_group_id = ?
+         WHERE chat_id = ? AND media_group_id = ? AND delivered = 0
          ORDER BY message_id ASC`,
       )
       .bind(chatId, mediaGroupId)
       .all<MediaGroupRow>();
     return result.results ?? [];
+  }
+
+  async markMediaGroupDelivered(chatId: number, messageIds: number[]): Promise<void> {
+    for (const messageId of messageIds) {
+      await this.db
+        .prepare(`UPDATE media_group_message SET delivered = 1 WHERE chat_id = ? AND message_id = ?`)
+        .bind(chatId, messageId)
+        .run();
+    }
+  }
+
+  async countUndeliveredMediaGroup(chatId: number, mediaGroupId: string): Promise<number> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM media_group_message
+         WHERE chat_id = ? AND media_group_id = ? AND delivered = 0`,
+      )
+      .bind(chatId, mediaGroupId)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
   }
 
   async getUserMessageIds(userId: number): Promise<number[]> {
@@ -230,7 +236,10 @@ export class Repo {
 
   async countUsersSince(sinceIso: string): Promise<number> {
     const row = await this.db
-      .prepare(`SELECT COUNT(*) AS n FROM "user" WHERE first_seen_at IS NOT NULL AND first_seen_at >= ?`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM "user"
+         WHERE first_seen_at IS NOT NULL AND datetime(first_seen_at) >= datetime(?)`,
+      )
       .bind(sinceIso)
       .first<{ n: number }>();
     return row?.n ?? 0;
@@ -238,7 +247,10 @@ export class Repo {
 
   async countMessagesSince(sinceIso: string): Promise<number> {
     const row = await this.db
-      .prepare(`SELECT COUNT(*) AS n FROM message_map WHERE created_at IS NOT NULL AND created_at >= ?`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM message_map
+         WHERE created_at IS NOT NULL AND datetime(created_at) >= datetime(?)`,
+      )
       .bind(sinceIso)
       .first<{ n: number }>();
     return row?.n ?? 0;
@@ -290,7 +302,7 @@ export class Repo {
          WHERE u.message_thread_id != 0
            AND f.status = 'opened'
            AND u.last_message_at IS NOT NULL
-           AND u.last_message_at < ?`,
+           AND datetime(u.last_message_at) < datetime(?)`,
       )
       .bind(this.adminGroupId, idleBeforeIso)
       .all<{ user_id: number; message_thread_id: number }>();
@@ -347,12 +359,55 @@ export class Repo {
       .run();
   }
 
-  async markUpdateProcessed(updateId: number): Promise<boolean> {
-    const result = await this.db
-      .prepare(`INSERT OR IGNORE INTO processed_update (update_id, processed_at) VALUES (?, ?)`)
+  async claimUpdate(updateId: number): Promise<"claimed" | "duplicate"> {
+    const inserted = await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO processed_update (update_id, processed_at, status)
+         VALUES (?, ?, 'processing')`,
+      )
       .bind(updateId, nowIso())
       .run();
-    return (result.meta.changes ?? 0) > 0;
+    if ((inserted.meta.changes ?? 0) > 0) {
+      return "claimed";
+    }
+    const existing = await this.db
+      .prepare(`SELECT status, processed_at FROM processed_update WHERE update_id = ?`)
+      .bind(updateId)
+      .first<{ status: string; processed_at: string }>();
+    if (!existing || existing.status === "done") {
+      return "duplicate";
+    }
+    const ageMs = Date.now() - Date.parse(existing.processed_at);
+    if (Number.isFinite(ageMs) && ageMs < 60_000) {
+      return "duplicate";
+    }
+    await this.db
+      .prepare(`UPDATE processed_update SET processed_at = ?, status = 'processing' WHERE update_id = ?`)
+      .bind(nowIso(), updateId)
+      .run();
+    return "claimed";
+  }
+
+  async completeUpdate(updateId: number): Promise<void> {
+    await this.db
+      .prepare(`UPDATE processed_update SET status = 'done', processed_at = ? WHERE update_id = ?`)
+      .bind(nowIso(), updateId)
+      .run();
+  }
+
+  async releaseUpdate(updateId: number): Promise<void> {
+    await this.db
+      .prepare(`DELETE FROM processed_update WHERE update_id = ? AND status = 'processing'`)
+      .bind(updateId)
+      .run();
+  }
+
+  async touchLastMessageTime(userId: number, timestamp: number): Promise<void> {
+    await this.getRuntime(userId);
+    await this.db
+      .prepare(`UPDATE user_runtime SET last_message_time = ? WHERE user_id = ?`)
+      .bind(timestamp, userId)
+      .run();
   }
 
   async enqueueBroadcast(fromChatId: number, messageId: number): Promise<number> {

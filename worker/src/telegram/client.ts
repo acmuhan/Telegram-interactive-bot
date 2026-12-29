@@ -6,6 +6,7 @@ import type {
   TelegramApiResponse,
   TelegramChat,
   TelegramMessage,
+  TelegramUser,
   UserProfilePhotos,
 } from "./types";
 
@@ -58,7 +59,7 @@ export class TelegramClient {
       if (body.error_code === 429 && retryAfter && attempt < 2) {
         attempt += 1;
         this.logger.warning("Telegram rate limited", { method, retryAfter });
-        await sleep(Math.min(retryAfter, 5) * 1000);
+        await sleep(retryAfter * 1000);
         continue;
       }
       throw new TelegramError(body.description ?? `Telegram ${method} failed`, body.error_code, retryAfter);
@@ -130,6 +131,10 @@ export class TelegramClient {
       text,
       show_alert: showAlert,
     });
+  }
+
+  getMe(): Promise<TelegramUser> {
+    return this.call<TelegramUser>("getMe");
   }
 
   getChat(chatId: number): Promise<TelegramChat> {
