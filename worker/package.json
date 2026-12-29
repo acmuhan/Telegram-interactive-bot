@@ -1,0 +1,29 @@
+{
+  "name": "telegram-interactive-bot-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers port of the Telegram two-way customer-service bot",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "lint": "eslint src test scripts",
+    "test": "vitest run",
+    "cf-typegen": "wrangler types --strict-vars=false",
+    "db:migrate:local": "wrangler d1 migrations apply interactive-bot --local",
+    "db:migrate:remote": "wrangler d1 migrations apply interactive-bot --remote",
+    "webhook:register": "node scripts/register-webhook.mjs",
+    "db:import-sqlite": "node scripts/import-sqlite.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.79.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

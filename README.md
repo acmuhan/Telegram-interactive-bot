@@ -4,6 +4,8 @@ Telegram 开源双向客服机器人。用户私聊机器人后，消息会被�
 
 [English](./README.en.md) | [示例机器人](https://t.me/CustomerConnectBot) | [示例后台](https://t.me/MiHaCMSGroup)
 
+Cloudflare Workers 版本见 [`worker/README.zh.md`](./worker/README.zh.md)。Python 实现仍保留在本仓库根目录。
+
 ## 功能特性
 
 - 每个用户自动创建一个后台群话题，方便多客服协作。
